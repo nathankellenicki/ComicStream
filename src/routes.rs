@@ -280,14 +280,40 @@ async fn book_page(
     }
 
     let arch = open_archive(&st, &hash, &book.path).await?;
-    let (bytes, mime) = tokio::task::spawn_blocking(move || arch.read_page(idx))
+    let mut resp = serve_page(arch, idx).await?;
+    vary_on_prefer(&mut resp);
+    Ok(resp)
+}
+
+/// Send one page of an archive at its original size.
+///
+/// Pages the archive can address as a byte range of its own file (CBZ) are
+/// streamed, so a request holds a few 64 KiB buffers rather than the page.
+/// Anything else (CBR, whose library only hands back a whole entry) is read
+/// into memory first, bounded by `MAX_PAGE_BYTES`.
+async fn serve_page(arch: Arc<dyn archive::Book>, idx: usize) -> Result<Response, AppError> {
+    let page = tokio::task::spawn_blocking(move || arch.open_page(idx))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .map_err(|e| AppError::Internal(e.to_string()))?;
 
-    let mut resp = image_response(mime, bytes);
-    vary_on_prefer(&mut resp);
-    Ok(resp)
+    let raw = match page.data {
+        archive::PageData::Buffered(bytes) => return Ok(image_response(page.mime, bytes)),
+        archive::PageData::Raw(raw) => raw,
+    };
+
+    let len = raw.len;
+    let reader = archive::stream::open(raw)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(page.mime));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    apply_immutable_response_headers(&mut headers);
+
+    let body = Body::from_stream(ReaderStream::with_capacity(reader, archive::stream::CHUNK));
+    Ok((StatusCode::OK, headers, body).into_response())
 }
 
 /// `/books/:hash/pages/:n` returns either the full page or a downscaled
@@ -364,11 +390,7 @@ async fn book_cover(
 ) -> Result<Response, AppError> {
     let book = lookup_book(&st, &hash).await?;
     let arch = open_archive(&st, &hash, &book.path).await?;
-    let (bytes, mime) = tokio::task::spawn_blocking(move || arch.read_page(0))
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok(image_response(mime, bytes))
+    serve_page(arch, 0).await
 }
 
 async fn book_thumbnail(
@@ -641,12 +663,7 @@ async fn serve_file_with_range(
             if let Ok(v) = HeaderValue::from_str(&format!("bytes */{}", len)) {
                 headers.insert(header::CONTENT_RANGE, v);
             }
-            Ok((
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                headers,
-                Body::empty(),
-            )
-                .into_response())
+            Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers, Body::empty()).into_response())
         }
     }
 }

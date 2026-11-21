@@ -6,11 +6,11 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
-use zip::ZipArchive;
+use zip::{CompressionMethod, ZipArchive};
 
 use crate::natsort;
 
-use super::{image_mime, Book, PageEntry, MAX_PAGE_BYTES};
+use super::{image_mime, Book, Encoding, Page, PageData, PageEntry, RawPage, MAX_PAGE_BYTES};
 
 pub struct Cbz {
     path: PathBuf,
@@ -76,5 +76,69 @@ impl Book for Cbz {
             ));
         }
         Ok((buf, entry.mime))
+    }
+
+    fn open_page(&self, index: usize) -> Result<Page> {
+        let entry = self
+            .pages
+            .get(index)
+            .ok_or_else(|| anyhow!("page index {} out of range", index))?;
+        let f = File::open(&self.path)?;
+        let mut zip = ZipArchive::new(BufReader::new(f))?;
+        let i = zip
+            .index_for_name(&entry.name)
+            .ok_or_else(|| anyhow!("CBZ entry {} not found", entry.name))?;
+
+        // `by_index_raw` resolves where the entry's data starts without setting
+        // up a decompressor, which is all a streamed response needs.
+        let raw = {
+            let zf = zip.by_index_raw(i)?;
+            let encoding = match zf.compression() {
+                CompressionMethod::Stored => Some(Encoding::Stored),
+                CompressionMethod::Deflated => Some(Encoding::Deflate),
+                _ => None,
+            };
+            encoding
+                .filter(|_| !zf.encrypted())
+                .map(|encoding| RawPage {
+                    path: self.path.clone(),
+                    offset: zf.data_start(),
+                    compressed_len: zf.compressed_size(),
+                    // A stored entry is exactly the bytes on disk, so trust their
+                    // count over the separately declared uncompressed size.
+                    len: match encoding {
+                        Encoding::Stored => zf.compressed_size(),
+                        Encoding::Deflate => zf.size(),
+                    },
+                    crc32: zf.crc32(),
+                    encoding,
+                })
+        };
+
+        match raw {
+            Some(raw) => {
+                if raw.len > MAX_PAGE_BYTES {
+                    return Err(anyhow!(
+                        "CBZ entry {} declares {} bytes (> MAX_PAGE_BYTES {})",
+                        entry.name,
+                        raw.len,
+                        MAX_PAGE_BYTES
+                    ));
+                }
+                Ok(Page {
+                    mime: entry.mime,
+                    data: PageData::Raw(raw),
+                })
+            }
+            // Anything else (an encrypted entry, another compression method)
+            // goes through the zip crate, which reports what it can't handle.
+            None => {
+                let (bytes, mime) = self.read_page(index)?;
+                Ok(Page {
+                    mime,
+                    data: PageData::Buffered(bytes),
+                })
+            }
+        }
     }
 }

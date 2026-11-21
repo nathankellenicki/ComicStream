@@ -14,6 +14,10 @@ tower-http = { version = "0.6", features = ["trace", "compression-gzip", "set-he
 hyper = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Both are already pulled in by `zip`; named here to stream pages out of a CBZ
+# without buffering them.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+crc32fast = "1"
 unrar = "0.5"
 notify = "6"
 notify-debouncer-full = "0.3"

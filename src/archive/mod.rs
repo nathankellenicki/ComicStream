@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 
 mod cbr;
 mod cbz;
+pub mod stream;
 
 pub use cbr::Cbr;
 pub use cbz::Cbz;
@@ -29,9 +30,63 @@ pub struct PageEntry {
     pub mime: &'static str,
 }
 
+/// How a [`RawPage`]'s bytes are encoded inside the archive file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    /// The page's bytes sit in the archive verbatim.
+    Stored,
+    /// A raw (headerless) DEFLATE stream.
+    Deflate,
+}
+
+/// A page described as a byte range of the archive file rather than as its
+/// contents, so it can be sent to a client in chunks (see [`stream::open`])
+/// instead of being decompressed into memory first.
+#[derive(Debug, Clone)]
+pub struct RawPage {
+    pub path: PathBuf,
+    /// Where the entry's data starts in the archive file.
+    pub offset: u64,
+    /// Bytes the entry occupies in the archive file.
+    pub compressed_len: u64,
+    /// Bytes the page decodes to. Never more than [`MAX_PAGE_BYTES`]; the
+    /// stream stops here even if the data would decode to more.
+    pub len: u64,
+    pub crc32: u32,
+    pub encoding: Encoding,
+}
+
+#[derive(Debug)]
+pub enum PageData {
+    /// The whole page, already in memory.
+    Buffered(Vec<u8>),
+    /// A range of the archive file to stream from.
+    Raw(RawPage),
+}
+
+#[derive(Debug)]
+pub struct Page {
+    pub mime: &'static str,
+    pub data: PageData,
+}
+
 pub trait Book: Send + Sync {
     fn page_count(&self) -> usize;
+
+    /// Read a whole page into memory. Use this when the bytes are needed in one
+    /// piece (thumbnailing); to send a page to a client, prefer `open_page`.
     fn read_page(&self, index: usize) -> Result<(Vec<u8>, &'static str)>;
+
+    /// Locate a page for serving. Formats that can point at the page's bytes
+    /// inside the archive return [`PageData::Raw`] so nothing is buffered; the
+    /// default falls back to reading the whole page.
+    fn open_page(&self, index: usize) -> Result<Page> {
+        let (bytes, mime) = self.read_page(index)?;
+        Ok(Page {
+            mime,
+            data: PageData::Buffered(bytes),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

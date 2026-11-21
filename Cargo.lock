@@ -378,6 +378,8 @@ dependencies = [
  "blake3",
  "chrono",
  "clap",
+ "crc32fast",
+ "flate2",
  "humantime",
  "hyper",
  "image",
