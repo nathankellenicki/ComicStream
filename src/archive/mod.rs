@@ -123,7 +123,14 @@ pub fn open(path: &Path) -> Result<Arc<dyn Book>> {
 /// `open()` is parsing the archive's directory (cheap for ZIP, expensive for
 /// RAR), so caching avoids redoing that on every page request.
 pub struct Cache {
-    inner: Mutex<LruCache<String, Arc<dyn Book>>>,
+    inner: Mutex<LruCache<String, Cached>>,
+}
+
+struct Cached {
+    /// Where the archive was when it was opened. A `Book` keeps reading from
+    /// that path, so the entry is only good for requests naming the same one.
+    path: PathBuf,
+    book: Arc<dyn Book>,
 }
 
 impl Cache {
@@ -135,13 +142,24 @@ impl Cache {
     }
 
     pub fn get_or_open(&self, hash: &str, path: &Path) -> Result<Arc<dyn Book>> {
-        if let Some(book) = self.inner.lock().get(hash).cloned() {
-            return Ok(book);
+        if let Some(hit) = self.inner.lock().get(hash) {
+            // A moved or renamed book keeps its content hash, so a hit can be
+            // for a path that no longer exists. Reopen at the new one rather
+            // than serve errors until the entry happens to be evicted.
+            if hit.path == path {
+                return Ok(hit.book.clone());
+            }
         }
         // Open without holding the lock; tolerate the rare race where two
         // requests open the same archive concurrently.
         let book = open(path)?;
-        self.inner.lock().put(hash.to_string(), book.clone());
+        self.inner.lock().put(
+            hash.to_string(),
+            Cached {
+                path: path.to_path_buf(),
+                book: book.clone(),
+            },
+        );
         Ok(book)
     }
 }
