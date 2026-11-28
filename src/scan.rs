@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -437,22 +437,34 @@ async fn upsert_book(pool: &SqlitePool, path: &Path, folder_id: i64, seen_at: i6
         }
     }
 
-    let hash = file_hash(path)?;
-    let kind = archive::detect(path)?;
-    let book = archive::open(path)?;
-    let page_count = book.page_count() as i64;
-    if page_count == 0 {
-        debug!("skipping {}: no images", path.display());
-        return Ok(());
-    }
-    if page_count > MAX_PAGES {
-        warn!(
-            path = %path_str,
+    // Reading the archive's directory and hashing the whole file are blocking
+    // disk work, seconds of it for a large book, so they stay off the async
+    // runtime's threads.
+    let probed = {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || probe_book(&path))
+            .await
+            .map_err(|e| anyhow!("probing book panicked: {}", e))??
+    };
+    let (kind, page_count, hash) = match probed {
+        Probe::Book {
+            kind,
             page_count,
-            "skipping book: exceeds MAX_PAGES"
-        );
-        return Ok(());
-    }
+            hash,
+        } => (kind, page_count, hash),
+        Probe::NoImages => {
+            debug!("skipping {}: no images", path.display());
+            return Ok(());
+        }
+        Probe::TooManyPages(page_count) => {
+            warn!(
+                path = %path_str,
+                page_count,
+                "skipping book: exceeds MAX_PAGES"
+            );
+            return Ok(());
+        }
+    };
 
     let stem = path
         .file_stem()
@@ -517,6 +529,40 @@ async fn upsert_book(pool: &SqlitePool, path: &Path, folder_id: i64, seen_at: i6
     }
 
     Ok(())
+}
+
+/// What a new or changed file turned out to be.
+enum Probe {
+    Book {
+        kind: archive::Kind,
+        page_count: i64,
+        hash: String,
+    },
+    NoImages,
+    TooManyPages(i64),
+}
+
+/// Open a candidate book and, if it is one we will list, hash it.
+///
+/// The archive is opened first because that is cheap and is where a file that
+/// isn't usable fails: one still being copied into the library has no complete
+/// directory yet, and there is no point reading all of it to hash it first.
+fn probe_book(path: &Path) -> Result<Probe> {
+    let kind = archive::detect(path)?;
+    let book = archive::open(path)?;
+    let page_count = book.page_count() as i64;
+    if page_count == 0 {
+        return Ok(Probe::NoImages);
+    }
+    if page_count > MAX_PAGES {
+        return Ok(Probe::TooManyPages(page_count));
+    }
+    let hash = file_hash(path)?;
+    Ok(Probe::Book {
+        kind,
+        page_count,
+        hash,
+    })
 }
 
 fn mtime_secs(p: &Path) -> i64 {

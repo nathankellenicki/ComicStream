@@ -48,7 +48,7 @@ struct Cli {
     )]
     no_watch: bool,
 
-    /// Watcher debounce: events coalesced within this window trigger one rescan
+    /// Watcher debounce: a rescan runs once the library has gone this long without a change, so a file being copied in is scanned once, when it's done
     #[arg(long, env = "COMICSTREAM_WATCH_DEBOUNCE", default_value = "5s", value_parser = parse_duration)]
     watch_debounce: Duration,
 
