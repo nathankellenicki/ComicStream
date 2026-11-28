@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
 use crate::archive;
+use crate::thumb;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -19,4 +20,5 @@ pub struct AppState {
     pub scan_tx: mpsc::Sender<()>,
     pub page_thumb_default_width: u32,
     pub archive_cache: Arc<archive::Cache>,
+    pub thumb_gate: Arc<thumb::Gate>,
 }

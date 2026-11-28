@@ -265,14 +265,14 @@ async fn book_page(
             let arch = open_archive(&st, &hash, &book.path).await?;
             let data_dir = st.data_dir.clone();
             let h = hash.clone();
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                let (bytes, _) = arch.read_page(idx)?;
-                crate::thumb::ensure_page_thumbnail(&data_dir, &h, idx, width, &bytes)?;
-                Ok(())
-            })
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?
-            .map_err(|e| AppError::Internal(e.to_string()))?;
+            st.thumb_gate
+                .generate(cached.clone(), move || {
+                    let (bytes, _) = arch.read_page(idx)?;
+                    crate::thumb::ensure_page_thumbnail(&data_dir, &h, idx, width, &bytes)?;
+                    Ok(())
+                })
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
         }
         let mut resp = serve_file(&cached, "image/jpeg").await?;
         vary_on_prefer(&mut resp);
@@ -398,21 +398,7 @@ async fn book_thumbnail(
     AxPath(hash): AxPath<String>,
 ) -> Result<Response, AppError> {
     let book = lookup_book(&st, &hash).await?;
-    let cached = thumb::cache_path(&st.data_dir, &book.hash);
-    if !cached.exists() {
-        let arch = open_archive(&st, &book.hash, &book.path).await?;
-        let data_dir = st.data_dir.clone();
-        let hash_owned = book.hash.clone();
-        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            let (src, _) = arch.read_page(0)?;
-            thumb::ensure_thumbnail(&data_dir, &hash_owned, &src)?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    }
-    serve_file(&cached, "image/jpeg").await
+    serve_cover_thumb(&st, &book).await
 }
 
 async fn book_file(
@@ -454,7 +440,7 @@ async fn folder_cover(
             .await?;
 
     if let Some(b) = book {
-        return serve_descendant_thumb(&st, &b).await;
+        return serve_cover_thumb(&st, &b).await;
     }
 
     let book_in_descendant: Option<Book> = sqlx::query_as(
@@ -472,26 +458,27 @@ async fn folder_cover(
     .await?;
 
     if let Some(b) = book_in_descendant {
-        return serve_descendant_thumb(&st, &b).await;
+        return serve_cover_thumb(&st, &b).await;
     }
 
     Err(AppError::NotFound)
 }
 
-async fn serve_descendant_thumb(st: &AppState, b: &Book) -> Result<Response, AppError> {
+/// Serve a book's cover thumbnail, generating and caching it on first use.
+async fn serve_cover_thumb(st: &AppState, b: &Book) -> Result<Response, AppError> {
     let cached = thumb::cache_path(&st.data_dir, &b.hash);
     if !cached.exists() {
         let arch = open_archive(st, &b.hash, &b.path).await?;
         let data_dir = st.data_dir.clone();
         let hash_owned = b.hash.clone();
-        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            let (src, _) = arch.read_page(0)?;
-            thumb::ensure_thumbnail(&data_dir, &hash_owned, &src)?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+        st.thumb_gate
+            .generate(cached.clone(), move || {
+                let (src, _) = arch.read_page(0)?;
+                thumb::ensure_thumbnail(&data_dir, &hash_owned, &src)?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
     }
     serve_file(&cached, "image/jpeg").await
 }

@@ -251,6 +251,12 @@ async fn main() -> Result<()> {
         _ => anyhow::bail!("--auth-username and --auth-password must both be set, or both omitted"),
     };
 
+    // Thumbnailing is CPU-bound, so more of it at once than there are cores
+    // only adds memory pressure.
+    let thumbnail_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+
     let state = state::AppState {
         pool,
         data_dir: Arc::new(cli.data_dir.clone()),
@@ -258,6 +264,7 @@ async fn main() -> Result<()> {
         scan_tx,
         page_thumb_default_width: page_thumb_width,
         archive_cache,
+        thumb_gate: comicstream::thumb::Gate::new(thumbnail_workers),
     };
 
     let mut app = routes::router(state, auth_setup);
@@ -273,6 +280,7 @@ async fn main() -> Result<()> {
     info!(
         max_concurrent_requests = cli.max_concurrent_requests,
         archive_cache_size = cli.archive_cache_size,
+        thumbnail_workers,
         "performance limits"
     );
 

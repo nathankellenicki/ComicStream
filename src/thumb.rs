@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Nathan Kellenicki
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use image::imageops::FilterType;
 use image::ImageFormat;
+use parking_lot::Mutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use crate::archive::MAX_PAGE_BYTES;
 
@@ -44,6 +48,78 @@ pub fn snap_width(requested: u32) -> u32 {
 /// there first. This bound is tighter and expressed in pixels rather than bytes;
 /// the *input* is separately gated by MAX_PAGE_BYTES.
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Rations thumbnail generation.
+///
+/// Making a thumbnail decodes a whole page, which takes a core for a moment and
+/// tens of megabytes (far more for a huge scan). Requests arrive in bursts: a
+/// client opening a folder of new books asks for every cover at once. Left
+/// alone, each would decode at the same time; the gate lets only as many run as
+/// it has permits, and makes requests for the *same* thumbnail wait for the one
+/// already being made instead of repeating the work.
+pub struct Gate {
+    permits: Semaphore,
+    /// One lock per thumbnail currently being generated or waited for.
+    in_flight: Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
+}
+
+impl Gate {
+    pub fn new(max_concurrent: usize) -> Arc<Self> {
+        Arc::new(Self {
+            permits: Semaphore::new(max_concurrent.max(1)),
+            in_flight: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Run `job`, which must create `out`, unless `out` already exists by the
+    /// time it is this caller's turn.
+    ///
+    /// The work runs in its own task, so a caller that goes away (a client
+    /// hanging up mid-request) neither cancels a half-made thumbnail nor frees
+    /// its permit while the decode is still running.
+    pub async fn generate<F>(self: &Arc<Self>, out: PathBuf, job: F) -> Result<()>
+    where
+        F: FnOnce() -> Result<()> + Send + 'static,
+    {
+        let gate = Arc::clone(self);
+        tokio::spawn(async move {
+            let lock = gate.lock_for(&out);
+            let result = {
+                let _same_thumbnail = lock.lock().await;
+                if out.exists() {
+                    Ok(())
+                } else {
+                    let _permit = gate.permits.acquire().await;
+                    match tokio::task::spawn_blocking(job).await {
+                        Ok(result) => result,
+                        Err(e) => Err(anyhow!("thumbnail task failed: {}", e)),
+                    }
+                }
+            };
+            gate.release(&out, lock);
+            result
+        })
+        .await
+        .map_err(|e| anyhow!("thumbnail task failed: {}", e))?
+    }
+
+    fn lock_for(&self, out: &Path) -> Arc<AsyncMutex<()>> {
+        self.in_flight
+            .lock()
+            .entry(out.to_path_buf())
+            .or_default()
+            .clone()
+    }
+
+    /// Forget `out`'s lock once nobody else holds it. Handles are only cloned
+    /// under the map's mutex, so the count can't change while it is checked.
+    fn release(&self, out: &Path, lock: Arc<AsyncMutex<()>>) {
+        let mut in_flight = self.in_flight.lock();
+        if Arc::strong_count(&lock) == 2 {
+            in_flight.remove(out);
+        }
+    }
+}
 
 pub fn cache_path(data_dir: &Path, hash: &str) -> PathBuf {
     data_dir.join("thumbs").join(format!("{}.jpg", hash))
