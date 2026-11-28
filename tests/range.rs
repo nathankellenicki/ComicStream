@@ -45,7 +45,10 @@ fn end_past_eof_is_clamped() {
 
 #[test]
 fn start_past_eof_is_unsatisfiable() {
-    assert_eq!(parse_range(Some("bytes=1000-"), LEN), RangeSpec::Unsatisfiable);
+    assert_eq!(
+        parse_range(Some("bytes=1000-"), LEN),
+        RangeSpec::Unsatisfiable
+    );
     assert_eq!(
         parse_range(Some("bytes=5000-6000"), LEN),
         RangeSpec::Unsatisfiable
@@ -87,7 +90,10 @@ fn unit_is_case_insensitive_and_whitespace_tolerant() {
 fn multi_range_falls_back_to_whole_file() {
     // Serving the full representation is a valid response to a range request,
     // and avoids having to build a multipart/byteranges body.
-    assert_eq!(parse_range(Some("bytes=0-99,200-299"), LEN), RangeSpec::Full);
+    assert_eq!(
+        parse_range(Some("bytes=0-99,200-299"), LEN),
+        RangeSpec::Full
+    );
 }
 
 #[test]

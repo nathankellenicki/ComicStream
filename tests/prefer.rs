@@ -146,9 +146,8 @@ fn zero_width_snaps_to_smallest_rung() {
 fn arbitrary_widths_collapse_onto_a_bounded_set() {
     // The disk-fill vector: many distinct requested widths must not become many
     // distinct cache entries.
-    let distinct: std::collections::BTreeSet<u32> = (0..=MAX_PAGE_THUMB_WIDTH)
-        .map(snap_width)
-        .collect();
+    let distinct: std::collections::BTreeSet<u32> =
+        (0..=MAX_PAGE_THUMB_WIDTH).map(snap_width).collect();
     assert_eq!(distinct.len(), PAGE_THUMB_WIDTHS.len());
 }
 
