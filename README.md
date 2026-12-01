@@ -1,8 +1,5 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="ComicStream" width="330">
-  </picture>
+  <img src="assets/logo.svg" alt="ComicStream" width="370">
 </h1>
 
 A lightweight, zero-dependency OPDS+PSE comic server that preserves your folder hierarchy.
