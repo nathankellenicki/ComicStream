@@ -577,6 +577,11 @@ fn content_type_value(content_type: &str) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
 }
 
+/// How much of a file is read per chunk of a streamed response. Every read of
+/// a `tokio::fs::File` is a round trip to the blocking pool, so `ReaderStream`'s
+/// 4 KiB default spends most of a large download on those hand-offs.
+const FILE_CHUNK: usize = archive::stream::CHUNK;
+
 /// Stream a file to the client without buffering it in memory.
 ///
 /// Reading the whole file up front would let a handful of concurrent requests
@@ -597,7 +602,7 @@ async fn serve_file(path: &Path, content_type: &str) -> Result<Response, AppErro
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     apply_immutable_response_headers(&mut headers);
 
-    let body = Body::from_stream(ReaderStream::new(file));
+    let body = Body::from_stream(ReaderStream::with_capacity(file, FILE_CHUNK));
     Ok((StatusCode::OK, headers, body).into_response())
 }
 
@@ -625,7 +630,7 @@ async fn serve_file_with_range(
     match parse_range(range, len) {
         RangeSpec::Full => {
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-            let body = Body::from_stream(ReaderStream::new(file));
+            let body = Body::from_stream(ReaderStream::with_capacity(file, FILE_CHUNK));
             Ok((StatusCode::OK, headers, body).into_response())
         }
         RangeSpec::Partial {
@@ -642,7 +647,7 @@ async fn serve_file_with_range(
                 headers.insert(header::CONTENT_RANGE, v);
             }
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(count));
-            let body = Body::from_stream(ReaderStream::new(file.take(count)));
+            let body = Body::from_stream(ReaderStream::with_capacity(file.take(count), FILE_CHUNK));
             Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response())
         }
         RangeSpec::Unsatisfiable => {
